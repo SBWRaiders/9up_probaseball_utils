@@ -2009,7 +2009,7 @@ const getAvailableSlot = (basePos: string): string => {
 
 const isCardInOtherDeck = (p: Raw, currentDeck: 1 | 2) => {
   const otherDeck = currentDeck === 1 ? 2 : 1;
-  return Object.values(lineups.value[otherDeck]).some((otherP: any) => otherP && isSamePlayer(otherP, p));
+  return Object.values(lineups.value[otherDeck]).some((otherP: any) => otherP && isSameCard(otherP, p));
 }
 
 // 🌟 2. 클릭으로 배치할 때 포지션 제한 룰 적용 및 탭 자동 이동
@@ -2111,20 +2111,18 @@ const selectSlot = (slot: string) => {
 const showCardSwapModal = ref(false)
 const swapTargetSlot = ref<string | null>(null)
 
-// 🌟 교체용 카드 동일성 검사 (ID 추가)
+// 🌟 카드 단위 동일성 검사 (동일 인물 + 동일 등급 + 동일 연도·월일 때만 같은 카드로 판정)
 const isSameCard = (c1: Raw | null, c2: Raw | null) => {
   if (!c1 || !c2) return false
-  
-  // 🌟 고유 ID(주민등록번호)가 다르면 동명이인이므로 무조건 컷!
-  if (c1.id && c2.id && String(c1.id) !== String(c2.id)) return false;
+  if (!isSamePlayer(c1, c2)) return false
 
-  const n1 = String(c1.name || '').trim()
-  const n2 = String(c2.name || '').trim()
   const g1 = getMappedGrade(c1.grade)
   const g2 = getMappedGrade(c2.grade)
   const y1 = String(c1.year || '').replace(/[\[\]\s]/g, '')
   const y2 = String(c2.year || '').replace(/[\[\]\s]/g, '')
-  return n1 === n2 && g1 === g2 && y1 === y2
+  const m1 = Number(c1.month || 0)
+  const m2 = Number(c2.month || 0)
+  return g1 === g2 && y1 === y2 && m1 === m2
 }
 
 // 🌟 교체 후보군 추출 엔진 완벽 개선
@@ -2158,6 +2156,10 @@ const openCardSwapModal = (slot: string) => {
 
 const applyCardSwap = (newCard: Raw) => {
   if (!swapTargetSlot.value) return
+  if (isCardInOtherDeck(newCard, activeDeck.value)) {
+    showToast(`이미 다른 덱(DH${activeDeck.value === 1 ? 2 : 1})에 배치된 동일한 카드입니다!`, 'error')
+    return
+  }
   const slot = swapTargetSlot.value
   
   Object.keys(lineup.value).forEach(k => {
@@ -3189,22 +3191,23 @@ const benchRecResults = computed(() => {
       synName: benchContributions.value[s]?.protectedSynName || '동명이인'
     }));
 
-  const usedPlayerIds = new Set<string>();
-  const usedPlayerKeys = new Set<string>();
-  Object.values(lineups.value[1]).forEach(p => {
+  const otherDeckId: 1 | 2 = deckId === 1 ? 2 : 1;
+  const currentDeckPlayerIds = new Set<string>();
+  const currentDeckPlayerKeys = new Set<string>();
+  Object.values(lineups.value[deckId]).forEach(p => {
     if (p) {
-      if (p.id !== undefined && p.id !== null && String(p.id).trim() !== '') usedPlayerIds.add(String(p.id).trim());
+      if (p.id !== undefined && p.id !== null && String(p.id).trim() !== '') currentDeckPlayerIds.add(String(p.id).trim());
       const pk = getPlayerIdentityKey(p);
-      if (pk) usedPlayerKeys.add(pk);
+      if (pk) currentDeckPlayerKeys.add(pk);
     }
   });
-  Object.values(lineups.value[2]).forEach(p => {
-    if (p) {
-      if (p.id !== undefined && p.id !== null && String(p.id).trim() !== '') usedPlayerIds.add(String(p.id).trim());
-      const pk = getPlayerIdentityKey(p);
-      if (pk) usedPlayerKeys.add(pk);
-    }
-  });
+  const otherDeckCards = Object.values(lineups.value[otherDeckId]).filter(Boolean) as Raw[];
+  const isBlockedByDecks = (cand: Raw) => {
+    const pid = String(cand.id ?? '').trim();
+    const pkey = getPlayerIdentityKey(cand);
+    if ((pid && currentDeckPlayerIds.has(pid)) || (pkey && currentDeckPlayerKeys.has(pkey))) return true;
+    return otherDeckCards.some(op => isSameCard(op, cand));
+  };
 
   let lowestBenchSlot = '';
   let lowestBenchGain = Infinity;
@@ -3242,8 +3245,7 @@ const benchRecResults = computed(() => {
     });
 
     if (matchedCard) {
-      const pid = String(matchedCard.id ?? '').trim();
-      const alreadyInDeck = pid && usedPlayerIds.has(pid);
+      const alreadyInDeck = isBlockedByDecks(matchedCard);
       const ev = evaluateSingleCandidateGain(matchedCard, ctx, edges1, targetGrp);
       const gainEmpty = Math.round(ev.totalGain);
       const targetGain = Math.round(ev.targetGain);
@@ -3279,9 +3281,7 @@ const benchRecResults = computed(() => {
 
   for (let i = 0; i < players.value.length; i++) {
     const p = players.value[i];
-    const pid = String(p.id ?? '').trim();
-    const pkey = getPlayerIdentityKey(p);
-    if ((pid && usedPlayerIds.has(pid)) || (pkey && usedPlayerKeys.has(pkey))) continue;
+    if (isBlockedByDecks(p)) continue;
 
     const pGrade = getMappedGrade(p.grade);
     if (['DGN', 'TEA'].includes(pGrade)) continue;
@@ -3464,8 +3464,8 @@ const applyRecommendedCandidate = (cand: Raw, targetBenchSlot?: string) => {
     showToast(`이미 현재 덱(DH${activeDeck.value})에 배치된 선수입니다!`, 'error');
     return;
   }
-  if (isCardInOtherDeck(cand, activeDeck.value) || isPlayerAlreadyInDeck(cand, activeDeck.value === 1 ? 2 : 1)) {
-    showToast(`이미 다른 덱(DH${activeDeck.value === 1 ? 2 : 1})에 배치된 선수입니다!`, 'error');
+  if (isCardInOtherDeck(cand, activeDeck.value)) {
+    showToast(`이미 다른 덱(DH${activeDeck.value === 1 ? 2 : 1})에 배치된 동일한 카드입니다!`, 'error');
     return;
   }
   const slot = targetBenchSlot || getAvailableSlot('BENCH');
@@ -3481,8 +3481,8 @@ const applyRecommendedPair = (p1: Raw, p2: Raw) => {
     showToast('이미 현재 덱에 배치된 선수가 포함되어 있습니다!', 'error');
     return;
   }
-  if (isCardInOtherDeck(p1, activeDeck.value) || isCardInOtherDeck(p2, activeDeck.value) || isPlayerAlreadyInDeck(p1, activeDeck.value === 1 ? 2 : 1) || isPlayerAlreadyInDeck(p2, activeDeck.value === 1 ? 2 : 1)) {
-    showToast('이미 다른 덱에 배치된 선수가 포함되어 있습니다!', 'error');
+  if (isCardInOtherDeck(p1, activeDeck.value) || isCardInOtherDeck(p2, activeDeck.value)) {
+    showToast('이미 다른 덱에 배치된 동일한 카드가 포함되어 있습니다!', 'error');
     return;
   }
   const emptySlots = BENCH_SLOTS.filter(s => !lineup.value[s]);
