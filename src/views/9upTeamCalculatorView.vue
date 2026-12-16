@@ -2125,26 +2125,14 @@ const isSameCard = (c1: Raw | null, c2: Raw | null) => {
   return g1 === g2 && y1 === y2 && m1 === m2
 }
 
-// 🌟 교체 후보군 추출 엔진 완벽 개선
+// 🌟 교체 후보군 추출 엔진 (동일 인물 판별 기반: GG·GOY 등 별도 ID 카드 포함)
 const swapCandidates = computed(() => {
   if (!swapTargetSlot.value) return []
   const currentP = lineup.value[swapTargetSlot.value]
   if (!currentP) return []
   
-  // 🌟 핵심: 현재 카드의 고유 ID 추출
-  const currentId = String(currentP.id || '').trim()
-  const cleanName = String(currentP.name || '').replace(/\s+/g, '')
-  
   return players.value.filter(p => {
-    // 1. 고유 ID 완벽 검사: CSV의 'id' 칼럼 사용
-    const pId = String(p.id || '').trim()
-    if (currentId && pId && currentId !== pId) return false // 다르면 동명이인 컷!
-
-    // 2. 만약 id가 누락된 카드를 위한 이름 방어막
-    const isNameMatch = String(p.name || '').replace(/\s+/g, '') === cleanName
-    if (!isNameMatch) return false
-
-    // 3. 투/타 및 포지션 룰 검사 (김성한 같은 진짜 이도류 선수 보호)
+    if (!isSamePlayer(currentP, p)) return false
     return isValidSlotForPlayer(p, swapTargetSlot.value!)
   })
 })
@@ -3203,9 +3191,8 @@ const benchRecResults = computed(() => {
   });
   const otherDeckCards = Object.values(lineups.value[otherDeckId]).filter(Boolean) as Raw[];
   const isBlockedByDecks = (cand: Raw) => {
-    const pid = String(cand.id ?? '').trim();
     const pkey = getPlayerIdentityKey(cand);
-    if ((pid && currentDeckPlayerIds.has(pid)) || (pkey && currentDeckPlayerKeys.has(pkey))) return true;
+    if (pkey && currentDeckPlayerKeys.has(pkey)) return true;
     return otherDeckCards.some(op => isSameCard(op, cand));
   };
 
